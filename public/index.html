@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>리체 회의록 자동 업로드</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+      background: #f5f7fa; min-height: 100vh;
+      display: flex; align-items: center; justify-content: center; padding: 20px;
+    }
+    .card {
+      background: #fff; border-radius: 16px; padding: 36px;
+      width: 100%; max-width: 480px; box-shadow: 0 4px 24px rgba(0,0,0,.08);
+    }
+    h1 { font-size: 20px; margin-bottom: 6px; }
+    .sub { color: #888; font-size: 13px; margin-bottom: 24px; }
+    label { font-size: 13px; font-weight: 600; display: block; margin: 16px 0 6px; }
+    input[type="date"], input[type="password"] {
+      width: 100%; padding: 10px; border: 1px solid #ddd; border-radius: 8px; font-size: 14px;
+    }
+    .drop {
+      border: 2px dashed #c5cede; border-radius: 12px; padding: 36px 16px;
+      text-align: center; color: #778; cursor: pointer; transition: .2s; font-size: 14px;
+    }
+    .drop.over { border-color: #3b82f6; background: #eff6ff; }
+    .drop.hasfile { border-color: #10b981; background: #ecfdf5; color: #065f46; }
+    button {
+      width: 100%; margin-top: 22px; padding: 14px; border: 0; border-radius: 10px;
+      background: #3b82f6; color: #fff; font-size: 15px; font-weight: 700; cursor: pointer;
+    }
+    button:disabled { background: #b9c4d4; cursor: not-allowed; }
+    .stream-box {
+      display: none;
+      margin-top: 14px;
+      background: #0f172a;
+      color: #7dd3a8;
+      border-radius: 10px;
+      padding: 14px 16px;
+      font-family: 'SF Mono', 'Menlo', 'Consolas', monospace;
+      font-size: 11.5px;
+      line-height: 1.65;
+      max-height: 180px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+      word-break: break-all;
+      transition: opacity .2s;
+    }
+    .stream-box.active { display: block; }
+    .stream-label {
+      display: none;
+      margin-top: 14px;
+      font-size: 11px;
+      color: #aaa;
+      letter-spacing: .4px;
+    }
+    .stream-label.active { display: block; }
+    .status { margin-top: 18px; font-size: 14px; line-height: 1.5; display: none; padding: 14px; border-radius: 10px; }
+    .status.loading { display: block; background: #fffbeb; color: #92400e; }
+    .status.ok { display: block; background: #ecfdf5; color: #065f46; }
+    .status.err { display: block; background: #fef2f2; color: #991b1b; white-space: pre-wrap; }
+    a { color: #2563eb; font-weight: 700; }
+    .spin {
+      display: inline-block; width: 14px; height: 14px; border: 2px solid #92400e;
+      border-top-color: transparent; border-radius: 50%; animation: r 1s linear infinite;
+      vertical-align: -2px; margin-right: 6px;
+    }
+    @keyframes r { to { transform: rotate(360deg); } }
+    #pwWrap { display: none; }
+  </style>
+</head>
+<body>
+<div class="card">
+  <h1>리체 회의록 자동 업로드</h1>
+  <div class="sub">클로바노트 txt 파일을 올리면 Claude가 정리해서 구글닥스에 자동으로 입력합니다.</div>
+
+  <div id="pwWrap">
+    <label>비밀번호</label>
+    <input type="password" id="pw" placeholder="접속 비밀번호">
+  </div>
+
+  <label>회의 날짜</label>
+  <input type="date" id="mdate">
+
+  <label>녹취록 txt 파일</label>
+  <div class="drop" id="drop">
+    파일을 여기로 끌어오거나 클릭해서 선택
+    <input type="file" id="file" accept=".txt,text/plain" hidden>
+  </div>
+
+  <button id="btn" disabled>회의록 정리해서 올리기</button>
+
+  <div class="stream-label" id="streamLabel">▸ Claude 응답 스트림</div>
+  <div class="stream-box" id="stream"></div>
+
+  <div class="status" id="status"></div>
+</div>
+
+<script>
+  let fileText = null;
+  const drop = document.getElementById('drop');
+  const fileInput = document.getElementById('file');
+  const btn = document.getElementById('btn');
+  const statusEl = document.getElementById('status');
+  const streamEl = document.getElementById('stream');
+  const streamLabel = document.getElementById('streamLabel');
+
+  document.getElementById('mdate').value = new Date().toLocaleDateString('sv-SE');
+
+  fetch('/api/config').then(r => r.json()).then(c => {
+    if (c.needPassword) document.getElementById('pwWrap').style.display = 'block';
+    if (!c.googleEnabled) {
+      document.querySelector('.sub').textContent =
+        '구글닥스가 연결되어 있지 않아, 정리된 회의록이 워드(.docx) 파일로 다운로드됩니다.';
+    }
+  }).catch(() => {});
+
+  drop.addEventListener('click', () => fileInput.click());
+  fileInput.addEventListener('change', () => readFile(fileInput.files[0]));
+  ['dragover', 'dragenter'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('over'); }));
+  ['dragleave', 'drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('over'); }));
+  drop.addEventListener('drop', e => readFile(e.dataTransfer.files[0]));
+
+  function readFile(f) {
+    if (!f) return;
+    if (!/\.txt$/i.test(f.name)) { setStatus('err', 'txt 파일만 업로드할 수 있습니다.'); return; }
+    const reader = new FileReader();
+    reader.onload = e => {
+      fileText = e.target.result;
+      drop.classList.add('hasfile');
+      drop.textContent = '✓ ' + f.name + ' (' + Math.round(f.size / 1024) + 'KB)';
+      btn.disabled = false;
+      statusEl.className = 'status';
+    };
+    reader.readAsText(f, 'utf-8');
+  }
+
+  btn.addEventListener('click', async () => {
+    btn.disabled = true;
+    streamEl.textContent = '';
+    streamEl.classList.add('active');
+    streamLabel.classList.add('active');
+    statusEl.className = 'status';
+    setStatus('loading', '<span class="spin"></span>Claude가 회의록을 정리하는 중입니다…');
+
+    let finalData = null;
+
+    try {
+      const res = await fetch('/api/process', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-app-password': document.getElementById('pw').value || '',
+        },
+        body: JSON.stringify({ text: fileText, date: document.getElementById('mdate').value }),
+      });
+
+      // 비밀번호 오류 등 SSE 전 오류 처리
+      if (!res.ok) {
+        const data = await res.json();
+        throw new Error(data.error || '알 수 없는 오류');
+      }
+
+      // SSE 스트림 읽기
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+
+        // \n\n 기준으로 SSE 이벤트 파싱
+        const parts = buffer.split('\n\n');
+        buffer = parts.pop(); // 마지막 불완전 파트 보관
+
+        for (const part of parts) {
+          let eventName = 'message';
+          let dataStr = '';
+          for (const line of part.split('\n')) {
+            if (line.startsWith('event: ')) eventName = line.slice(7).trim();
+            if (line.startsWith('data: ')) dataStr = line.slice(6);
+          }
+          if (!dataStr) continue;
+
+          const data = JSON.parse(dataStr);
+
+          if (eventName === 'token') {
+            streamEl.textContent += data.text;
+            streamEl.scrollTop = streamEl.scrollHeight;
+          } else if (eventName === 'done') {
+            finalData = data;
+          } else if (eventName === 'error') {
+            throw new Error(data.message);
+          }
+        }
+      }
+
+      // 스트림 박스 닫기
+      streamEl.classList.remove('active');
+      streamLabel.classList.remove('active');
+
+      if (!finalData) throw new Error('응답이 완료되지 않았습니다. 다시 시도해 주세요.');
+
+      if (finalData.mode === 'both') {
+        downloadBase64(finalData.fileBase64, finalData.filename);
+        setStatus('ok',
+          '완료! 「' + finalData.title + '」<br>' +
+          'docx 파일이 다운로드되었습니다.<br>' +
+          '<a href="' + finalData.url + '" target="_blank">구글닥스에서도 확인하기 →</a><br>' +
+          '<a href="#" id="redl">docx 다시 다운로드</a>');
+        document.getElementById('redl').onclick = function(e) {
+          e.preventDefault();
+          downloadBase64(finalData.fileBase64, finalData.filename);
+        };
+      } else if (finalData.mode === 'docx') {
+        downloadBase64(finalData.fileBase64, finalData.filename);
+        let msg = '완료! 「' + finalData.title + '」 워드 파일이 다운로드되었습니다.';
+        if (finalData.warning) msg = '⚠️ ' + finalData.warning.replace(/\n/g, '<br>') + '<br><br>' + msg;
+        setStatus(finalData.warning ? 'loading' : 'ok', msg + '<br><a href="#" id="redl">다시 다운로드</a>');
+        document.getElementById('redl').onclick = function(e) {
+          e.preventDefault();
+          downloadBase64(finalData.fileBase64, finalData.filename);
+        };
+      } else {
+        setStatus('ok', '완료! 「' + finalData.title + '」이(가) 문서에 추가되었습니다.<br><a href="' + finalData.url + '" target="_blank">구글닥스에서 확인하기 →</a>');
+      }
+    } catch (e) {
+      streamEl.classList.remove('active');
+      streamLabel.classList.remove('active');
+      setStatus('err', '오류가 발생했습니다:\n' + e.message);
+    }
+
+    btn.disabled = false;
+  });
+
+  function setStatus(cls, html) {
+    statusEl.className = 'status ' + cls;
+    statusEl.innerHTML = html;
+  }
+
+  function downloadBase64(b64, filename) {
+    const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0));
+    const blob = new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  }
+</script>
+</body>
+</html>

@@ -1,0 +1,17 @@
+{
+  "name": "liche-meeting-bot",
+  "version": "1.0.0",
+  "description": "클로바노트 txt → Claude 정리 → 구글닥스 자동 입력",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^0.39.0",
+    "docx": "^9.0.2",
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2",
+    "googleapis": "^144.0.0"
+  }
+}

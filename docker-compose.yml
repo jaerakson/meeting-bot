@@ -1,0 +1,9 @@
+services:
+  meeting-bot:
+    build: .
+    container_name: liche-meeting-bot
+    ports:
+      - "8080:8080"
+    env_file:
+      - .env
+    restart: unless-stopped
